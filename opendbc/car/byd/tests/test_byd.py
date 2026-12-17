@@ -15,6 +15,7 @@ from opendbc.car import structs
 from opendbc.car.byd.values import DBC, CAR, BydFlags, BydSafetyFlags, CarControllerParams as CCP, SAFETY_PLATFORM_PARAMS
 
 CCP_INSTANCE = CCP(CarInterface.get_non_essential_params(CAR.BYD_ATTO_3))
+HARD_PUSH = CCP.STEER_DRIVER_RELEASE + 1
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 
@@ -213,7 +214,7 @@ class TestBydPcw(unittest.TestCase):
 
 
 def _cs(eps_engaged=True, lks_enabled=True, camera_lkas_state=0, angle=0.0, lks_btn_rising=False, eps_standby=False,
-        buttons=None, buttons_ts=0, steering_pressed=False, stock_aeb=False, acc_cmd=None, standstill=False, v_ego=20.0,
+        buttons=None, buttons_ts=0, torque=0.0, stock_aeb=False, acc_cmd=None, standstill=False, v_ego=20.0,
         gas_pressed=False, camera_acc_state=0):
   return SimpleNamespace(
     eps_engaged=eps_engaged,
@@ -230,7 +231,8 @@ def _cs(eps_engaged=True, lks_enabled=True, camera_lkas_state=0, angle=0.0, lks_
     pcm_buttons_new=[],
     acc_hud_stock={},
     acc_cmd_stock=acc_cmd if acc_cmd is not None else {},
-    out=SimpleNamespace(vEgoRaw=v_ego, steeringAngleDeg=angle, steeringPressed=steering_pressed, stockAeb=stock_aeb,
+    out=SimpleNamespace(vEgoRaw=v_ego, steeringAngleDeg=angle, steeringTorque=torque,
+                        steeringPressed=abs(torque) > CCP.STEER_DRIVER_OVERRIDE, stockAeb=stock_aeb,
                         standstill=standstill, gasPressed=gas_pressed),
   )
 
@@ -254,12 +256,12 @@ def _cc(enabled=True, lat_active=True, cancel=False, long_active=False):
 
 
 def _steer_frames(ctrl, n, enabled=True, lat=True, eps_engaged=True, eps_standby=False, angle=0.0, desired=0.0,
-                  pressed=False, v_ego=20.0):
+                  torque=0.0, v_ego=20.0):
   # Returns the decoded 0x1E2 sent on each 50 Hz slot (None if none) and the last CS.
   frames = []
   CS = None
   for _ in range(n):
-    CS = _cs(eps_engaged=eps_engaged, eps_standby=eps_standby, angle=angle, steering_pressed=pressed, v_ego=v_ego)
+    CS = _cs(eps_engaged=eps_engaged, eps_standby=eps_standby, angle=angle, torque=torque, v_ego=v_ego)
     CC = _cc(enabled=enabled, lat_active=lat)
     CC.actuators.steeringAngleDeg = desired(ctrl.frame) if callable(desired) else desired
     _act, sends = ctrl.update(CC, CS, 0)
@@ -524,11 +526,11 @@ class TestBydSteerNotAccepted(unittest.TestCase):
     _steer_frames(ctrl, 2 * 4, eps_engaged=False, eps_standby=True)
     self.assertEqual(ctrl.not_accepted_frames, 2)
 
-  def test_pressed_yields_req_and_skips_standby_fault(self):
+  def test_hard_push_yields_req_and_skips_standby_fault(self):
     ctrl = _ctrl()
     _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 2), angle=10.0, desired=10.0)
 
-    frames, CS = _steer_frames(ctrl, 2 * 6, angle=40.0, desired=10.0, pressed=True)
+    frames, CS = _steer_frames(ctrl, 2 * 6, angle=40.0, desired=10.0, torque=HARD_PUSH)
     self.assertTrue(all(f["STEER_REQ"] == 0 for f in frames))
     self.assertTrue(all(f["STEER_REQ_ACTIVE_LOW"] == 1 for f in frames))
     self.assertFalse(any(f["STEER_REQ"] == 0 and f["STEER_REQ_ACTIVE_LOW"] == 0 for f in frames))
@@ -538,7 +540,7 @@ class TestBydSteerNotAccepted(unittest.TestCase):
     self.assertFalse(CS.steer_not_accepted)
 
     frames, CS = _steer_frames(ctrl, 2 * CCP_INSTANCE.STEER_ACK_PERIOD * (CCP_INSTANCE.STEER_ACK_ATTEMPTS + 2),
-                               eps_engaged=False, eps_standby=True, angle=40.0, desired=10.0, pressed=True)
+                               eps_engaged=False, eps_standby=True, angle=40.0, desired=10.0, torque=HARD_PUSH)
     self.assertTrue(all(f["STEER_REQ"] == 0 for f in frames))
     self.assertFalse(any(f["STEER_REQ"] == 0 and f["STEER_REQ_ACTIVE_LOW"] == 0 for f in frames))
     self.assertEqual(ctrl.ack_attempts, 0)
@@ -557,7 +559,7 @@ class TestBydSteerNotAccepted(unittest.TestCase):
     ctrl = _ctrl()
     warm, _ = _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 2))
     self.assertEqual(warm[-1]["STEER_REQ"], 1)
-    pressed, _ = _steer_frames(ctrl, 4, pressed=True)
+    pressed, _ = _steer_frames(ctrl, 4, torque=HARD_PUSH)
     self.assertEqual([f["STEER_REQ"] for f in pressed], [0, 0])
     self.assertEqual([f["STEER_REQ_ACTIVE_LOW"] for f in pressed], [1, 1])
     held, _ = _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_YIELD_HOLD_SLOTS - 1))
@@ -566,11 +568,89 @@ class TestBydSteerNotAccepted(unittest.TestCase):
     back, _ = _steer_frames(ctrl, 4)
     self.assertEqual([f["STEER_REQ"] for f in back], [1, 1])
     # chatter inside the hold does not re-engage
-    _steer_frames(ctrl, 2, pressed=True)
+    _steer_frames(ctrl, 2, torque=HARD_PUSH)
     for _ in range(3):
       a, _ = _steer_frames(ctrl, 10)
-      b, _ = _steer_frames(ctrl, 2, pressed=True)
+      b, _ = _steer_frames(ctrl, 2, torque=HARD_PUSH)
       self.assertEqual([f["STEER_REQ"] for f in a + b], [0] * 6)
+
+
+class TestBydSteerCap(unittest.TestCase):
+  def _caps(self, ctrl, n, torque=0.0):
+    frames, _ = _steer_frames(ctrl, 2 * n, torque=torque)
+    return [(f["ANGLE_RATE_LIMIT_UPPER"], f["ANGLE_RATE_LIMIT_LOWER"]) for f in frames if f["STEER_REQ"]]
+
+  def _engaged(self):
+    ctrl = _ctrl()
+    _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 60))
+    return ctrl
+
+  def test_starts_soft_and_ramps_up(self):
+    ctrl = _ctrl()
+    caps = [u for u, _ in self._caps(ctrl, CCP_INSTANCE.STEER_WARM_UP_FRAMES + 60)]
+    self.assertEqual(caps[0], CCP_INSTANCE.STEER_CAP_MIN + CCP_INSTANCE.STEER_CAP_STEP_UP)
+    rises = np.diff(caps)
+    self.assertTrue(np.all((rises > 0) & (rises <= CCP_INSTANCE.STEER_CAP_STEP_UP) | (np.array(caps[1:]) == CCP_INSTANCE.STEER_CAP_MAX)))
+    self.assertEqual(caps[-1], CCP_INSTANCE.STEER_CAP_MAX)
+
+  def test_driver_torque_lowers_both_sides_to_floor(self):
+    for torque in (25.0, -25.0):
+      ctrl = self._engaged()
+      caps = self._caps(ctrl, 20, torque=torque)
+      self.assertTrue(all(u == -lo for u, lo in caps))
+      ups = [CCP_INSTANCE.STEER_CAP_MAX] + [u for u, _ in caps]
+      drops = -np.diff(ups)
+      self.assertTrue(np.all((drops >= 0) & (drops <= CCP_INSTANCE.STEER_CAP_STEP_DOWN)))
+      self.assertEqual(ups[-1], CCP_INSTANCE.STEER_CAP_MIN)
+
+  def test_light_hands_keep_max_and_mid_torque_is_linear(self):
+    ctrl = self._engaged()
+    self.assertEqual(self._caps(ctrl, 5, torque=-CCP_INSTANCE.STEER_CAP_TORQUE_BP[0])[-1], (299, -299))
+    self.assertEqual(self._caps(ctrl, 20, torque=15.0)[-1], (170, -170))
+
+  def test_pressed_below_release_keeps_req(self):
+    ctrl = self._engaged()
+    frames, CS = _steer_frames(ctrl, 2 * 40, torque=CCP.STEER_DRIVER_RELEASE)
+    self.assertTrue(CS.out.steeringPressed)
+    self.assertEqual({f["STEER_REQ"] for f in frames}, {1})
+    self.assertEqual(frames[-1]["ANGLE_RATE_LIMIT_UPPER"], CCP_INSTANCE.STEER_CAP_MIN)
+
+  def test_release_then_comes_back_soft(self):
+    ctrl = self._engaged()
+    _steer_frames(ctrl, 2, torque=HARD_PUSH)
+    held = self._caps(ctrl, CCP_INSTANCE.STEER_YIELD_HOLD_SLOTS - 1)
+    self.assertEqual(held, [])
+    back = self._caps(ctrl, 2)
+    self.assertEqual(back[0], (CCP_INSTANCE.STEER_CAP_MIN + CCP_INSTANCE.STEER_CAP_STEP_UP,
+                               -(CCP_INSTANCE.STEER_CAP_MIN + CCP_INSTANCE.STEER_CAP_STEP_UP)))
+
+
+class TestBydAngleError(unittest.TestCase):
+  def _engaged(self, angle, v_ego):
+    ctrl = _ctrl()
+    _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 10), angle=angle, desired=angle, v_ego=v_ego)
+    return ctrl
+
+  def test_hold_keeps_command_at_wheel(self):
+    ctrl = self._engaged(40.0, 10.0)
+    frames, _ = _steer_frames(ctrl, 2 * 50, angle=40.0, desired=10.0, torque=CCP.STEER_DRIVER_RELEASE, v_ego=10.0)
+    self.assertEqual({f["STEER_REQ"] for f in frames}, {1})
+    self.assertTrue(all(abs(f["STEER_ANGLE"] - 40.0) <= CCP.ANGLE_ERROR + 0.05 for f in frames))
+    self.assertAlmostEqual(frames[-1]["STEER_ANGLE"], 40.0 - CCP.ANGLE_ERROR, delta=0.05)
+
+  def test_catches_fast_hand_turn_at_crawl(self):
+    ctrl = self._engaged(0.0, 2.0)
+    frames, _ = _steer_frames(ctrl, 2 * 30, angle=100.0, desired=0.0, torque=25.0, v_ego=2.0)
+    angles = [f["STEER_ANGLE"] for f in frames]
+    steps = np.diff([0.0] + angles)
+    self.assertGreater(max(steps), CCP_INSTANCE.LOW_SPEED_RATE_V[0])
+    self.assertLessEqual(max(steps), CCP_INSTANCE.ANGLE_LIMITS.MAX_ANGLE_RATE + 0.05)
+    self.assertAlmostEqual(angles[-1], 100.0 - CCP.ANGLE_ERROR, delta=0.05)
+
+  def test_small_target_is_untouched(self):
+    ctrl = self._engaged(0.0, 20.0)
+    frames, _ = _steer_frames(ctrl, 2 * 20, angle=0.0, desired=CCP.ANGLE_ERROR - 0.5)
+    self.assertAlmostEqual(frames[-1]["STEER_ANGLE"], CCP.ANGLE_ERROR - 0.5, delta=0.05)
 
 
 class TestBydCruiseGate(unittest.TestCase):
@@ -868,7 +948,10 @@ class TestBydLowSpeedSmoothing(unittest.TestCase):
 
   def test_crawl_step_is_rate_capped_and_settles(self):
     ctrl = _ctrl()
-    frames, _ = _steer_frames(ctrl, 2 * (self.LEAD + 150), angle=0.0, desired=30.0, v_ego=1.5)
+    frames, wheel = [], 0.0
+    for _ in range(self.LEAD + 150):  # the wheel follows the command, as the ANGLE_ERROR window needs
+      frames += _steer_frames(ctrl, 2, angle=wheel, desired=30.0, v_ego=1.5)[0]
+      wheel = ctrl.apply_angle_last
     angles = self._angles(frames)[self.LEAD:]
     steps = [b - a for a, b in zip(angles, angles[1:], strict=False)]
     self.assertAlmostEqual(max(steps), CCP_INSTANCE.LOW_SPEED_RATE_V[0], delta=0.01)
@@ -1568,6 +1651,15 @@ class TestBydLongCarState(unittest.TestCase):
     self._feed(parsers, Bus.cam, "ACC_CMD", {"ACCEL_CMD": -3.0, "SET_ME_XF": 0xF})
     ret = cs.update(parsers)
     self.assertTrue(ret.stockAeb)
+
+  def test_light_hold_counts_as_steering(self):
+    # Our holds away from the planner are hand 16-18 (p50); at 22 openpilot missed them and warned Take Control
+    cs, parsers = self._cs(False)
+    for torque, pressed in ((16.0, False), (-17.0, True)):
+      for counter in range(6):
+        self._feed(parsers, Bus.pt, "STEERING_TORQUE", {"DRIVER_TORQUE": torque, "COUNTER": counter})
+        ret = cs.update(parsers)
+      self.assertEqual(ret.steeringPressed, pressed, torque)
 
 
 class TestBydPlatformConfig(unittest.TestCase):

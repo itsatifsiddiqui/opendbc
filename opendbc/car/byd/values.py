@@ -39,7 +39,9 @@ class CarControllerParams:
   GAS_RESUME_STEP_HARD = 0.10
 
   # Column torque; EPS DRIVER_EPS_TORQUE is attenuated ~12x and unusable for override
-  STEER_DRIVER_OVERRIDE = 22          # Nm soft override
+  STEER_DRIVER_OVERRIDE = 16          # Nm soft override, under the cap floor point (20) like Toyota LTA pressed 100 < wind down 150
+  STEER_DRIVER_RELEASE = 50           # Nm, drop STEER_REQ only above this, like Toyota MAX_USER_TORQUE
+  ANGLE_ERROR = 5.0                   # deg, max command minus wheel, StarPilot Volvo ANGLE_ERROR; 5 turns the wheel ~75 deg/s, let-go under 100
   STEER_DRIVER_DISENGAGE = 100        # Nm hard disengage
   STEER_DRIVER_DISENGAGE_FRAMES = 5   # 100 ms, mirrored in byd.h
   WHEELSPEED_TO_KPH = 0.072           # 0.02 m/s/LSB, mirrored in byd.h
@@ -55,6 +57,13 @@ class CarControllerParams:
 
     self.STEER_WARM_UP_FRAMES = 2            # 50 Hz; REQ=0 before first REQ=1
     self.STEER_YIELD_HOLD_SLOTS = 25         # 50 Hz, 0.5 s after driver torque
+
+    # ANGLE_RATE_LIMIT caps EPS MAIN_TORQUE; lower it with driver torque like VW MEB HCA_03 power
+    self.STEER_CAP_MAX = 299                 # stock engaged value
+    self.STEER_CAP_MIN = 40                  # stock start value; never 0 so it keeps steering (Nissan)
+    self.STEER_CAP_TORQUE_BP = [10., 20.]    # Nm driver torque for MAX, MIN
+    self.STEER_CAP_STEP_DOWN = 20            # per 50 Hz slot, MAX to MIN in 0.26 s
+    self.STEER_CAP_STEP_UP = 5               # per 50 Hz slot, MIN to MAX in 1.04 s
 
     self.STOCK_AEB_ACCEL = -1.5              # m/s^2
     self.STANDSTILL_RESUME_CLEAR_SPEED = 2.0 # m/s; stock clears RESUME here

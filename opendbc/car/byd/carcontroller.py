@@ -1,7 +1,7 @@
 import numpy as np
 
 from opendbc.can.packer import CANPacker
-from opendbc.car import Bus, DT_CTRL
+from opendbc.car import Bus, DT_CTRL, rate_limit
 from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.common.conversions import Conversions as CV
@@ -209,6 +209,7 @@ class CarController(CarControllerBase):
     self.ack_attempts = 0
     self.steer_fault_latched = False
     self.yield_hold = 0
+    self.steer_cap = self.CCP.STEER_CAP_MIN
     self.standstill_hold = False
     self.standstill_resume = False
     self.gas_override = False
@@ -232,7 +233,7 @@ class CarController(CarControllerBase):
       self.warm_up_left = self.CCP.STEER_WARM_UP_FRAMES
 
     # Keep 0x1E2; drop STEER_REQ while driver torque is high.
-    if CS.out.steeringPressed:
+    if abs(CS.out.steeringTorque) > self.CCP.STEER_DRIVER_RELEASE:
       self.yield_hold = self.CCP.STEER_YIELD_HOLD_SLOTS
     elif self.yield_hold > 0:
       self.yield_hold -= 1
@@ -282,6 +283,13 @@ class CarController(CarControllerBase):
   def _update_steering(self, CC, CS, cntr, can_sends, own_steer, actuators, hud_control):
     lat_send, ack, driver_yield = self._steer_tx(CC, CS, own_steer)
 
+    # abs so both directions soften (VW #3629); every new request starts soft at MIN
+    if lat_send:
+      steer_cap = np.interp(abs(CS.out.steeringTorque), self.CCP.STEER_CAP_TORQUE_BP, [self.CCP.STEER_CAP_MAX, self.CCP.STEER_CAP_MIN])
+      self.steer_cap = rate_limit(steer_cap, self.steer_cap, -self.CCP.STEER_CAP_STEP_DOWN, self.CCP.STEER_CAP_STEP_UP)
+    else:
+      self.steer_cap = self.CCP.STEER_CAP_MIN
+
     tau = np.interp(CS.out.vEgoRaw, self.CCP.LOW_SPEED_TAU_BP, self.CCP.LOW_SPEED_TAU_V)
     if not lat_send:
       self.angle_filt = CS.out.steeringAngleDeg
@@ -291,6 +299,9 @@ class CarController(CarControllerBase):
       self.angle_filt = actuators.steeringAngleDeg
     rate = np.interp(CS.out.vEgoRaw, self.CCP.LOW_SPEED_RATE_BP, self.CCP.LOW_SPEED_RATE_V)
     desired_angle = float(np.clip(self.angle_filt, self.apply_angle_last - rate, self.apply_angle_last + rate))
+    # Volvo ANGLE_ERROR: a hand hold can't leave the command far from the wheel, so let-go doesn't snap back.
+    # After the low speed smoothing so it keeps up with fast hand turns, before the panda limits (Ford #28059).
+    desired_angle = float(np.clip(desired_angle, CS.out.steeringAngleDeg - self.CCP.ANGLE_ERROR, CS.out.steeringAngleDeg + self.CCP.ANGLE_ERROR))
 
     # First REQ=1 repeats the angle of the prior REQ=0 frame.
     first_req = lat_send and not self.lat_send_last
@@ -300,7 +311,7 @@ class CarController(CarControllerBase):
 
     if own_steer:
       can_sends.append(bydcan.create_steering_control(
-        self.packer, self.apply_angle_last, lat_send, cntr, ack))
+        self.packer, self.apply_angle_last, lat_send, round(self.steer_cap), cntr, ack))
       can_sends.append(bydcan.create_lkas_hud(
         self.packer, cntr, CS.lkas_hud, hud_control, CC.latActive, CS.lks_enabled))
 
