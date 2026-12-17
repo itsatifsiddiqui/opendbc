@@ -588,7 +588,7 @@ class TestBydSteerCap(unittest.TestCase):
   def test_starts_soft_and_ramps_up(self):
     ctrl = _ctrl()
     caps = [u for u, _ in self._caps(ctrl, CCP_INSTANCE.STEER_WARM_UP_FRAMES + 60)]
-    self.assertEqual(caps[0], CCP_INSTANCE.STEER_CAP_MIN + CCP_INSTANCE.STEER_CAP_STEP_UP)
+    self.assertEqual(caps[0], CCP_INSTANCE.STEER_CAP_MIN_V[-1] + CCP_INSTANCE.STEER_CAP_STEP_UP)
     rises = np.diff(caps)
     self.assertTrue(np.all((rises > 0) & (rises <= CCP_INSTANCE.STEER_CAP_STEP_UP) | (np.array(caps[1:]) == CCP_INSTANCE.STEER_CAP_MAX)))
     self.assertEqual(caps[-1], CCP_INSTANCE.STEER_CAP_MAX)
@@ -600,12 +600,12 @@ class TestBydSteerCap(unittest.TestCase):
       self.assertTrue(all(u == -lo for u, lo in caps))
       ups = [CCP_INSTANCE.STEER_CAP_MAX] + [u for u, _ in caps]
       drops = -np.diff(ups)
-      self.assertTrue(np.all((drops >= 0) & (drops <= CCP_INSTANCE.STEER_CAP_STEP_DOWN)))
-      self.assertEqual(ups[-1], CCP_INSTANCE.STEER_CAP_MIN)
+      self.assertTrue(np.all((drops >= 0) & (drops <= CCP_INSTANCE.STEER_CAP_STEP_DOWN_PRESSED)))
+      self.assertEqual(ups[-1], CCP_INSTANCE.STEER_CAP_PRESSED)
 
   def test_light_hands_keep_max_and_mid_torque_is_linear(self):
     ctrl = self._engaged()
-    self.assertEqual(self._caps(ctrl, 5, torque=-CCP_INSTANCE.STEER_CAP_TORQUE_BP[0])[-1], (299, -299))
+    self.assertEqual(self._caps(ctrl, 5, torque=-CCP_INSTANCE.STEER_CAP_TORQUE_LO_V[-1])[-1], (299, -299))
     self.assertEqual(self._caps(ctrl, 20, torque=15.0)[-1], (170, -170))
 
   def test_pressed_below_release_keeps_req(self):
@@ -613,7 +613,7 @@ class TestBydSteerCap(unittest.TestCase):
     frames, CS = _steer_frames(ctrl, 2 * 40, torque=CCP.STEER_DRIVER_RELEASE)
     self.assertTrue(CS.out.steeringPressed)
     self.assertEqual({f["STEER_REQ"] for f in frames}, {1})
-    self.assertEqual(frames[-1]["ANGLE_RATE_LIMIT_UPPER"], CCP_INSTANCE.STEER_CAP_MIN)
+    self.assertEqual(frames[-1]["ANGLE_RATE_LIMIT_UPPER"], CCP_INSTANCE.STEER_CAP_PRESSED)
 
   def test_release_then_comes_back_soft(self):
     ctrl = self._engaged()
@@ -621,8 +621,50 @@ class TestBydSteerCap(unittest.TestCase):
     held = self._caps(ctrl, CCP_INSTANCE.STEER_YIELD_HOLD_SLOTS - 1)
     self.assertEqual(held, [])
     back = self._caps(ctrl, 2)
-    self.assertEqual(back[0], (CCP_INSTANCE.STEER_CAP_MIN + CCP_INSTANCE.STEER_CAP_STEP_UP,
-                               -(CCP_INSTANCE.STEER_CAP_MIN + CCP_INSTANCE.STEER_CAP_STEP_UP)))
+    self.assertEqual(back[0], (CCP_INSTANCE.STEER_CAP_MIN_V[-1] + CCP_INSTANCE.STEER_CAP_STEP_UP,
+                               -(CCP_INSTANCE.STEER_CAP_MIN_V[-1] + CCP_INSTANCE.STEER_CAP_STEP_UP)))
+
+
+  def test_swerve_goes_soft_in_a_tenth_of_a_second(self):
+    ctrl = self._engaged()
+    caps = [u for u, _ in self._caps(ctrl, 5, torque=25.0)]
+    self.assertEqual(caps[:4], [239, 179, 119, 59])
+    self.assertEqual(caps[-1], CCP_INSTANCE.STEER_CAP_PRESSED)
+
+  def test_hold_under_press_line_stays_soft_until_hands_relax(self):
+    ctrl = self._engaged()
+    self._caps(ctrl, 10, torque=25.0)
+    held = [u for u, _ in self._caps(ctrl, 30, torque=15.0)]
+    self.assertEqual(held[:4], [25, 30, 35, 40])
+    self.assertEqual(set(held[4:]), {CCP_INSTANCE.STEER_CAP_MIN_V[-1]})
+    back = [u for u, _ in self._caps(ctrl, 3, torque=5.0)]
+    self.assertEqual(back, [45, 50, 55])
+
+class TestBydSteerCapBySpeed(unittest.TestCase):
+  def _hold_cap(self, v_ego, torque, n=40):
+    ctrl = _ctrl()
+    _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 60), v_ego=v_ego)
+    frames, _ = _steer_frames(ctrl, 2 * n, torque=torque, v_ego=v_ego)
+    return frames[-1]["ANGLE_RATE_LIMIT_UPPER"]
+
+  def test_slow_hold_reaches_floor_with_light_hands(self):
+    torque = CCP_INSTANCE.STEER_CAP_TORQUE_HI_V[0]
+    self.assertEqual(self._hold_cap(CCP_INSTANCE.STEER_CAP_SPEED_BP[0], torque), 40)
+    self.assertEqual(self._hold_cap(CCP_INSTANCE.STEER_CAP_SPEED_BP[-1], torque), 247)
+
+  def test_fast_keeps_todays_curve(self):
+    for v_ego in (CCP_INSTANCE.STEER_CAP_SPEED_BP[-1], 30.):
+      self.assertEqual(self._hold_cap(v_ego, 15.0), 170)
+      self.assertEqual(self._hold_cap(v_ego, 25.0), CCP_INSTANCE.STEER_CAP_PRESSED)
+
+  def test_slow_request_starts_at_floor(self):
+    frames, _ = _steer_frames(_ctrl(), 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 2), v_ego=1.0)
+    caps = [f["ANGLE_RATE_LIMIT_UPPER"] for f in frames if f["STEER_REQ"]]
+    self.assertEqual(caps[0], 45)
+
+  def test_hard_hold_goes_to_pressed_floor(self):
+    for v_ego in (0., 1.0, 5.0, 11.0, 30.):
+      self.assertEqual(self._hold_cap(v_ego, 30.0), CCP_INSTANCE.STEER_CAP_PRESSED)
 
 
 class TestBydAngleError(unittest.TestCase):

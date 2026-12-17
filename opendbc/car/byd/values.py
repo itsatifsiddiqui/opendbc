@@ -41,7 +41,10 @@ class CarControllerParams:
   # Column torque; EPS DRIVER_EPS_TORQUE is attenuated ~12x and unusable for override
   STEER_DRIVER_OVERRIDE = 16          # Nm soft override, under the cap floor point (20) like Toyota LTA pressed 100 < wind down 150
   STEER_DRIVER_RELEASE = 50           # Nm, drop STEER_REQ only above this, like Toyota MAX_USER_TORQUE
-  ANGLE_ERROR = 5.0                   # deg, max command minus wheel, StarPilot Volvo ANGLE_ERROR; 5 turns the wheel ~75 deg/s, let-go under 100
+  # Max command minus wheel by speed, StarPilot Volvo ANGLE_ERROR_BP/V: wide when slow for quick turn-ins,
+  # narrow when fast so a let-go stays under ~0.6 m/s^2 of lateral accel (Volvo sizes for 0.7)
+  ANGLE_ERROR_BP = [5.56, 8.33, 11.11, 13.89, 16.67, 19.44, 22.22]  # m/s, 20 30 40 50 60 70 80 kph
+  ANGLE_ERROR_V = [12., 10., 8., 6., 5., 3., 3.]                    # deg
   STEER_DRIVER_DISENGAGE = 100        # Nm hard disengage
   STEER_DRIVER_DISENGAGE_FRAMES = 5   # 100 ms, mirrored in byd.h
   WHEELSPEED_TO_KPH = 0.072           # 0.02 m/s/LSB, mirrored in byd.h
@@ -60,10 +63,16 @@ class CarControllerParams:
 
     # ANGLE_RATE_LIMIT caps EPS MAIN_TORQUE; lower it with driver torque like VW MEB HCA_03 power
     self.STEER_CAP_MAX = 299                 # stock engaged value
-    self.STEER_CAP_MIN = 40                  # stock start value; never 0 so it keeps steering (Nissan)
-    self.STEER_CAP_TORQUE_BP = [10., 20.]    # Nm driver torque for MAX, MIN
+    # By speed like Hyundai CAN-FD angle torque reduction gain (StarPilot, sunnypilot/opendbc #119): hands win sooner when slow
+    self.STEER_CAP_SPEED_BP = [2., 11.]      # m/s, 7 and 40 kph, Hyundai bp1-bp3 speeds
+    self.STEER_CAP_MIN_V = [40., 40.]        # floor; 40 = stock start value, the lowest the EPS has steered with; never 0 (Nissan)
+    self.STEER_CAP_TORQUE_LO_V = [6., 10.]   # Nm driver torque where the cap leaves MAX, 0.6x when slow like Hyundai bp1
+    self.STEER_CAP_TORQUE_HI_V = [12., 20.]  # Nm driver torque where the cap reaches the floor
     self.STEER_CAP_STEP_DOWN = 20            # per 50 Hz slot, MAX to MIN in 0.26 s
     self.STEER_CAP_STEP_UP = 5               # per 50 Hz slot, MIN to MAX in 1.04 s
+    self.STEER_CAP_PRESSED = 20              # while steeringPressed; stock camera has steered at 9-39 in driver holds, 0 faulted once
+    self.STEER_CAP_STEP_DOWN_PRESSED = 60    # per 50 Hz slot while pressed, MAX to 20 in 0.1 s; Nissan has no ramp at all
+    self.STEER_CAP_RELEASE_V = [3.6, 6.]    # Nm, a hold ends under 0.6x TORQUE_LO_V, Volvo CMA override exit/enter 3/5
 
     self.STOCK_AEB_ACCEL = -1.5              # m/s^2
     self.STANDSTILL_RESUME_CLEAR_SPEED = 2.0 # m/s; stock clears RESUME here

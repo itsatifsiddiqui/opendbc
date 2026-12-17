@@ -209,7 +209,8 @@ class CarController(CarControllerBase):
     self.ack_attempts = 0
     self.steer_fault_latched = False
     self.yield_hold = 0
-    self.steer_cap = self.CCP.STEER_CAP_MIN
+    self.steer_cap = self.CCP.STEER_CAP_MIN_V[0]
+    self.cap_hold = False
     self.standstill_hold = False
     self.standstill_resume = False
     self.gas_override = False
@@ -283,12 +284,26 @@ class CarController(CarControllerBase):
   def _update_steering(self, CC, CS, cntr, can_sends, own_steer, actuators, hud_control):
     lat_send, ack, driver_yield = self._steer_tx(CC, CS, own_steer)
 
-    # abs so both directions soften (VW #3629); every new request starts soft at MIN
+    # abs so both directions soften (VW #3629); every new request starts soft at the floor
+    v_ego = CS.out.vEgoRaw
+    cap_min = np.interp(v_ego, self.CCP.STEER_CAP_SPEED_BP, self.CCP.STEER_CAP_MIN_V)
     if lat_send:
-      steer_cap = np.interp(abs(CS.out.steeringTorque), self.CCP.STEER_CAP_TORQUE_BP, [self.CCP.STEER_CAP_MAX, self.CCP.STEER_CAP_MIN])
-      self.steer_cap = rate_limit(steer_cap, self.steer_cap, -self.CCP.STEER_CAP_STEP_DOWN, self.CCP.STEER_CAP_STEP_UP)
+      torque_bp = [np.interp(v_ego, self.CCP.STEER_CAP_SPEED_BP, self.CCP.STEER_CAP_TORQUE_LO_V),
+                   np.interp(v_ego, self.CCP.STEER_CAP_SPEED_BP, self.CCP.STEER_CAP_TORQUE_HI_V)]
+      driver_torque = abs(CS.out.steeringTorque)
+      # Stay soft until the hands relax, or a hold that dips under the floor point lets the EPS take the wheel back
+      release_torque = np.interp(v_ego, self.CCP.STEER_CAP_SPEED_BP, self.CCP.STEER_CAP_RELEASE_V)
+      self.cap_hold = CS.out.steeringPressed or (self.cap_hold and driver_torque > release_torque)
+      if CS.out.steeringPressed:
+        # Near limp while the driver steers (Toyota LTA winds down, Nissan cuts on press), so a swerve is not pulled back
+        steer_cap, step_down = self.CCP.STEER_CAP_PRESSED, self.CCP.STEER_CAP_STEP_DOWN_PRESSED
+      else:
+        steer_cap = self.CCP.STEER_CAP_PRESSED if self.cap_hold else np.interp(driver_torque, torque_bp, [self.CCP.STEER_CAP_MAX, cap_min])
+        step_down = self.CCP.STEER_CAP_STEP_DOWN
+      self.steer_cap = rate_limit(steer_cap, self.steer_cap, -step_down, self.CCP.STEER_CAP_STEP_UP)
     else:
-      self.steer_cap = self.CCP.STEER_CAP_MIN
+      self.steer_cap = cap_min
+      self.cap_hold = False
 
     tau = np.interp(CS.out.vEgoRaw, self.CCP.LOW_SPEED_TAU_BP, self.CCP.LOW_SPEED_TAU_V)
     if not lat_send:
@@ -301,7 +316,8 @@ class CarController(CarControllerBase):
     desired_angle = float(np.clip(self.angle_filt, self.apply_angle_last - rate, self.apply_angle_last + rate))
     # Volvo ANGLE_ERROR: a hand hold can't leave the command far from the wheel, so let-go doesn't snap back.
     # After the low speed smoothing so it keeps up with fast hand turns, before the panda limits (Ford #28059).
-    desired_angle = float(np.clip(desired_angle, CS.out.steeringAngleDeg - self.CCP.ANGLE_ERROR, CS.out.steeringAngleDeg + self.CCP.ANGLE_ERROR))
+    angle_error = float(np.interp(CS.out.vEgoRaw, self.CCP.ANGLE_ERROR_BP, self.CCP.ANGLE_ERROR_V))
+    desired_angle = float(np.clip(desired_angle, CS.out.steeringAngleDeg - angle_error, CS.out.steeringAngleDeg + angle_error))
 
     # First REQ=1 repeats the angle of the prior REQ=0 frame.
     first_req = lat_send and not self.lat_send_last
