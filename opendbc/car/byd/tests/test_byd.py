@@ -251,7 +251,7 @@ def _cc(enabled=True, lat_active=True, cancel=False, long_active=False):
     longActive=long_active,
     actuators=_Actuators(),
     hudControl=_Hud(),
-    cruiseControl=SimpleNamespace(cancel=cancel),
+    cruiseControl=SimpleNamespace(cancel=cancel, override=enabled and not long_active),  # as controlsd sets it
   )
 
 
@@ -1217,6 +1217,44 @@ class TestBydLongControl(unittest.TestCase):
     self.assertEqual(msg["ACCEL_CMD"], 0.0)
     self.assertEqual(msg["ACC_CONTROLLABLE_AND_ON"], 1)
 
+  def test_gas_release_one_cycle_before_long_active(self):
+    # On the car carState sees the pedal up 1-2 cycles before controlsd sets longActive again.
+    ctrl = _ctrl(long_control=True)
+    self._slots(ctrl, 2, long_active=False, gas_pressed=True, camera_acc_state=3)
+    sent = []
+    for long_active in (False, False, True, True, True, True):
+      CC = _cc(enabled=True, lat_active=False, long_active=long_active)
+      CC.actuators.accel = -2.0 if long_active else 0.0
+      _act, sends = ctrl.update(CC, _cs(gas_pressed=False, camera_acc_state=3), 0)
+      sent += [_decode("ACC_CMD", m) for m in sends if m[0] == 0x32E]
+    self.assertTrue(all(m["ACC_ON_1"] == 1 for m in sent))
+    self.assertGreaterEqual(min(m["ACCEL_CMD"] for m in sent), -CCP.GAS_RESUME_STEP_HARD - 1e-6)
+
+  def test_gas_release_positive_target_ramps(self):
+    # After a gas tap the planner still asks for the tap's accel for a few frames.
+    ctrl = _ctrl(long_control=True)
+    self._slots(ctrl, 2, long_active=False, gas_pressed=True, camera_acc_state=3)
+    cmds = [round(self._slots(ctrl, 2, long_active=True, accel=1.3, camera_acc_state=3)[0][1]["ACCEL_CMD"], 2) for _ in range(5)]
+    self.assertEqual(cmds, [0.0, 0.05, 0.1, 0.15, 0.2])
+    cmds = [round(self._slots(ctrl, 2, long_active=True, accel=-2.0, camera_acc_state=3)[0][1]["ACCEL_CMD"], 2) for _ in range(4)]
+    self.assertEqual(cmds, [0.1, 0.0, -0.1, -0.2])
+    # brake let-go stays at once, then accel ramps from 0
+    cmds = [round(self._slots(ctrl, 2, long_active=True, accel=0.2, camera_acc_state=3)[0][1]["ACCEL_CMD"], 2) for _ in range(6)]
+    self.assertEqual(cmds, [0.0, 0.05, 0.1, 0.15, 0.2, 0.2])
+    _act, msg = self._slots(ctrl, 2, long_active=True, accel=1.3, camera_acc_state=3)[0]
+    self.assertAlmostEqual(msg["ACCEL_CMD"], 1.3, places=6)
+
+  def test_gas_release_brake_let_go_at_once(self):
+    ctrl = _ctrl(long_control=True)
+    self._slots(ctrl, 2, long_active=False, gas_pressed=True, camera_acc_state=3)
+    for _ in range(6):
+      _act, msg = self._slots(ctrl, 2, long_active=True, accel=-2.0, camera_acc_state=3)[0]
+    self.assertAlmostEqual(msg["ACCEL_CMD"], -0.5, places=6)
+    _act, msg = self._slots(ctrl, 2, long_active=True, accel=-0.2, camera_acc_state=3)[0]
+    self.assertAlmostEqual(msg["ACCEL_CMD"], -0.2, places=6)
+    _act, msg = self._slots(ctrl, 2, long_active=True, accel=-1.5, camera_acc_state=3)[0]
+    self.assertAlmostEqual(msg["ACCEL_CMD"], -1.5, places=6)
+
   def test_aeb_clears_gas_resume(self):
     ctrl = _ctrl(long_control=True)
     self._slots(ctrl, 2, long_active=False, gas_pressed=True, camera_acc_state=3)
@@ -1343,7 +1381,7 @@ class TestBydLongControl(unittest.TestCase):
     CS = _cs()
     CS.acc_hud_stock = stock
     CS.camera_acc_state = 2
-    CC = _cc(lat_active=False, long_active=False)
+    CC = _cc(enabled=False, lat_active=False, long_active=False)
     CC.hudControl.setSpeed = 255 / 3.6
     ctrl.update(CC, CS, 0)
     _act, sends = ctrl.update(CC, CS, 0)
@@ -1376,6 +1414,7 @@ class TestBydLongControl(unittest.TestCase):
     # release: back to active, byte3 passthrough, shading from the status
     CS.out.gasPressed = False
     CC.longActive = True
+    CC.cruiseControl.override = False
     CC.hudControl.leadFollowStatus = 2
     ctrl.update(CC, CS, 0)
     _act, sends = ctrl.update(CC, CS, 0)
@@ -1398,6 +1437,7 @@ class TestBydLongControl(unittest.TestCase):
     # standby: shading from the status while the lead icon is shown
     CS.camera_acc_state = 2
     CS.out.gasPressed = False
+    CC.enabled = False
     CC.longActive = False
     CC.hudControl.leadFollowStatus = 2
     ctrl.update(CC, CS, 0)
