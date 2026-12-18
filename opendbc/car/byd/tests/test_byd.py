@@ -841,23 +841,19 @@ class TestBydDbcObserve(unittest.TestCase):
     self.assertFalse(CP.radarUnavailable)
     self.assertEqual(CCP_INSTANCE.EPB_DEBOUNCE_FRAMES, 8)
 
-  def test_get_params_safety_param_alpha_long(self):
+  def test_get_params_safety_param_long(self):
     fp = {0: {}, 1: {}, 2: {}}
-    CP = CarInterface.get_params(CAR.BYD_ATTO_3, fp, [], False, False, False)
-    self.assertFalse(CP.openpilotLongitudinalControl)
-    self.assertTrue(CP.pcmCruise)
-    self.assertTrue(CP.hudLaneFromModel)
-    self.assertTrue(CP.hudLeadShading)
-    self.assertEqual(CP.safetyConfigs[0].safetyParam,
-                     int(BydSafetyFlags.LKS_ON) | SAFETY_PLATFORM_PARAMS["BYD_ATTO_3"].safety_param)
-
-    CP_long = CarInterface.get_params(CAR.BYD_ATTO_3, fp, [], True, False, False)
-    self.assertTrue(CP_long.openpilotLongitudinalControl)
-    self.assertFalse(CP_long.pcmCruise)
-    self.assertEqual(
-      CP_long.safetyConfigs[0].safetyParam,
-      int(BydSafetyFlags.LKS_ON | BydSafetyFlags.LONG_CONTROL) | SAFETY_PLATFORM_PARAMS["BYD_ATTO_3"].safety_param,
-    )
+    for alpha_long in (False, True):
+      CP = CarInterface.get_params(CAR.BYD_ATTO_3, fp, [], alpha_long, False, False)
+      self.assertTrue(CP.openpilotLongitudinalControl)
+      self.assertFalse(CP.alphaLongitudinalAvailable)
+      self.assertFalse(CP.pcmCruise)
+      self.assertTrue(CP.hudLaneFromModel)
+      self.assertTrue(CP.hudLeadShading)
+      self.assertEqual(
+        CP.safetyConfigs[0].safetyParam,
+        int(BydSafetyFlags.LKS_ON | BydSafetyFlags.LONG_CONTROL) | SAFETY_PLATFORM_PARAMS["BYD_ATTO_3"].safety_param,
+      )
 
 
 class TestBydLowSpeedSmoothing(unittest.TestCase):
