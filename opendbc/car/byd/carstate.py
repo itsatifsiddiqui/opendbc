@@ -147,7 +147,8 @@ class CarState(CarStateBase):
       self.lks_off_alert -= 1
 
     # Camera LKAS_STATE is not the LKS switch; fault only if EPS ignores us.
-    ret.steerFaultTemporary = self.steer_not_accepted
+    # TJA_ICA_STATE 4 is the camera's own lane fault, shown on the cluster as an amber LDW icon.
+    ret.steerFaultTemporary = self.steer_not_accepted or cp_cam.vl["LKAS_HUD_ADAS"]["TJA_ICA_STATE"] == 4
 
     # gas / brake
     ret.gasPressed = cp.vl["PEDAL"]["GAS_PEDAL"] > 0

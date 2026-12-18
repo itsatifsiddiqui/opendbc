@@ -1569,6 +1569,16 @@ class TestBydLongCarState(unittest.TestCase):
     ret = cs.update(parsers)
     self.assertTrue(ret.stockAeb)
 
+  def test_camera_lane_fault_is_temporary_steer_fault(self):
+    for long_control in (True, False):
+      cs, parsers = self._cs(long_control)
+      self._feed(parsers, Bus.cam, "LKAS_HUD_ADAS", {"TJA_ICA_STATE": 0})
+      self.assertFalse(cs.update(parsers).steerFaultTemporary)
+      self._feed(parsers, Bus.cam, "LKAS_HUD_ADAS", {"TJA_ICA_STATE": 4})
+      ret = cs.update(parsers)
+      self.assertTrue(ret.steerFaultTemporary)
+      self.assertFalse(ret.steerFaultPermanent)
+
 
 class TestBydPlatformConfig(unittest.TestCase):
   def test_atto3_flags(self):
