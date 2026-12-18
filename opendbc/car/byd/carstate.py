@@ -198,6 +198,7 @@ class CarState(CarStateBase):
     # Camera ACC. Lat-only: enable only with LKS latch (ACC can run without OP).
     # ACC_STATE: 0=OFF, 2=ACC_ON, 3=ACC_ACTIVE, 5=FORCE_ACCEL, 7=ERROR
     ret.cruiseState.available = acc_state in (2, 3, 5)
+    ret.cameraUnavailable = acc_state == 1
     if self.CP.openpilotLongitudinalControl:
       # Long: camera ACC stays standby (SET blocked); we hold/release ourselves.
       ret.cruiseState.enabled = False

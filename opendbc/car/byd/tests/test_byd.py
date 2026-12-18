@@ -1569,6 +1569,17 @@ class TestBydLongCarState(unittest.TestCase):
     ret = cs.update(parsers)
     self.assertTrue(ret.stockAeb)
 
+  def test_camera_unavailable(self):
+    for long_control in (True, False):
+      cs, parsers = self._cs(long_control)
+      self._feed(parsers, Bus.cam, "ACC_HUD_ADAS", {"ACC_STATE": 2})
+      self.assertFalse(cs.update(parsers).cameraUnavailable)
+      self._feed(parsers, Bus.cam, "ACC_HUD_ADAS", {"ACC_STATE": 1})
+      ret = cs.update(parsers)
+      self.assertTrue(ret.cameraUnavailable)
+      self.assertFalse(ret.accFaulted)
+      self.assertFalse(ret.cruiseState.available)
+
 
 class TestBydPlatformConfig(unittest.TestCase):
   def test_atto3_flags(self):
