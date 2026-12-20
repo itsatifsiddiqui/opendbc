@@ -1750,6 +1750,17 @@ class TestBydLongCarState(unittest.TestCase):
     ret, _ = cs.update(parsers)
     self.assertTrue(ret.stockAeb)
 
+  def test_camera_unavailable(self):
+    for long_control in (True, False):
+      cs, parsers = self._cs(long_control)
+      self._feed(parsers, Bus.cam, "ACC_HUD_ADAS", {"ACC_STATE": 2})
+      self.assertFalse(cs.update(parsers)[1].cameraUnavailable)
+      self._feed(parsers, Bus.cam, "ACC_HUD_ADAS", {"ACC_STATE": 1})
+      ret, ret_sp = cs.update(parsers)
+      self.assertTrue(ret_sp.cameraUnavailable)
+      self.assertFalse(ret.accFaulted)
+      self.assertFalse(ret.cruiseState.available)
+
   def test_steady_13nm_push_counts_as_press(self):
     # A firm 10-13 Nm hand stayed under the old 16 Nm line, so the cap climbed against it
     cs, parsers = self._cs(True)
