@@ -1,7 +1,7 @@
 import numpy as np
 
 from opendbc.can.packer import CANPacker
-from opendbc.car import Bus, DT_CTRL
+from opendbc.car import Bus, DT_CTRL, rate_limit
 from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.common.conversions import Conversions as CV
@@ -211,6 +211,9 @@ class CarController(CarControllerBase):
     self.ack_attempts = 0
     self.steer_fault_latched = False
     self.yield_hold = 0
+    self.steer_cap = 0
+    self.cap_hold = False
+    self.resume_rate_room = self.CCP.ANGLE_LIMITS.MAX_ANGLE_RATE
     self.standstill_hold = False
     self.standstill_resume = False
     self.gas_override = False
@@ -233,8 +236,10 @@ class CarController(CarControllerBase):
     if own_steer and not self.send_op_last:
       self.warm_up_left = self.CCP.STEER_WARM_UP_FRAMES
 
-    # Keep 0x1E2; drop STEER_REQ while driver torque is high.
-    if CS.out.steeringPressed:
+    # Keep 0x1E2; drop STEER_REQ on a press only where the EPS faults with REQ on (Hyundai MAX_ANGLE gating).
+    # Elsewhere REQ stays on and the cap gives way, so REQ never comes back against a hand.
+    in_fault_zone = abs(CS.out.steeringAngleDeg) > self.CCP.STEER_YIELD_ANGLE and CS.out.vEgoRaw < self.CCP.STEER_YIELD_SPEED
+    if CS.out.steeringPressed and in_fault_zone:
       self.yield_hold = self.CCP.STEER_YIELD_HOLD_SLOTS
     elif self.yield_hold > 0:
       self.yield_hold -= 1
@@ -293,16 +298,24 @@ class CarController(CarControllerBase):
       self.angle_filt = actuators.steeringAngleDeg
     rate = np.interp(CS.out.vEgoRaw, self.CCP.LOW_SPEED_RATE_BP, self.CCP.LOW_SPEED_RATE_V)
     desired_angle = float(np.clip(self.angle_filt, self.apply_angle_last - rate, self.apply_angle_last + rate))
+    # Volvo ANGLE_ERROR: while the cap is soft the command stays near the wheel, so a let-go does not snap back
+    if self.cap_hold or self.steer_cap < self.CCP.STEER_CAP_MAX:
+      angle_error = float(np.interp(CS.out.vEgoRaw, self.CCP.ANGLE_ERROR_BP, self.CCP.ANGLE_ERROR_V))
+      desired_angle = float(np.clip(desired_angle, CS.out.steeringAngleDeg - angle_error, CS.out.steeringAngleDeg + angle_error))
 
     # First REQ=1 repeats the angle of the prior REQ=0 frame.
     first_req = lat_send and not self.lat_send_last
     if not first_req:
+      if lat_send:
+        desired_angle = self._apply_resume_rate_limit(desired_angle)
       self.apply_angle_last = apply_steer_angle_limits_vm(desired_angle, self.apply_angle_last, CS.out.vEgoRaw,
                                                           CS.out.steeringAngleDeg, lat_send, self.CCP, self.VM)
 
+    self._update_steer_cap(CS, lat_send)
+
     if own_steer:
       can_sends.append(bydcan.create_steering_control(
-        self.packer, self.apply_angle_last, lat_send, cntr, ack))
+        self.packer, self.apply_angle_last, lat_send, self.steer_cap, cntr, ack))
       can_sends.append(bydcan.create_lkas_hud(
         self.packer, cntr, CS.lkas_hud, hud_control, CC.latActive, CS.lks_enabled))
 
@@ -410,3 +423,25 @@ class CarController(CarControllerBase):
 
     self.frame += 1
     return new_actuators, can_sends
+
+  def _update_steer_cap(self, CS, lat_send):
+    if not lat_send:
+      self.steer_cap = 0
+      return
+    # Nissan cuts the cap at once on a press; StarPilot Volvo CMA holds it until the hand relaxes; Hyundai climbs back slowly
+    release_torque = np.interp(CS.out.vEgoRaw, self.CCP.STEER_CAP_RELEASE_BP, self.CCP.STEER_CAP_RELEASE_V)
+    self.cap_hold = CS.out.steeringPressed or (self.cap_hold and abs(CS.out.steeringTorque) > release_torque)
+    if self.cap_hold:
+      self.steer_cap = self.CCP.STEER_CAP_PRESSED
+    elif not self.lat_send_last:
+      self.steer_cap = self.CCP.STEER_CAP_MAX
+    else:
+      self.steer_cap = min(self.steer_cap + self.CCP.STEER_CAP_STEP_UP, self.CCP.STEER_CAP_MAX)
+
+  def _apply_resume_rate_limit(self, desired_angle):
+    # StarPilot Tesla resume limiter: after a hold the angle rate room starts at 0 and grows, so the wheel eases back
+    if self.cap_hold:
+      self.resume_rate_room = 0.
+      return desired_angle
+    self.resume_rate_room = min(self.resume_rate_room + self.CCP.STEER_RESUME_RAMP * DT_STEER ** 2, self.CCP.ANGLE_LIMITS.MAX_ANGLE_RATE)
+    return rate_limit(desired_angle, self.apply_angle_last, -self.resume_rate_room, self.resume_rate_room)
