@@ -302,6 +302,9 @@ class CarController(CarControllerBase):
     if self.cap_hold or self.steer_cap < self.CCP.STEER_CAP_MAX:
       angle_error = float(np.interp(CS.out.vEgoRaw, self.CCP.ANGLE_ERROR_BP, self.CCP.ANGLE_ERROR_V))
       desired_angle = float(np.clip(desired_angle, CS.out.steeringAngleDeg - angle_error, CS.out.steeringAngleDeg + angle_error))
+    # After the wheel-gap clip, so a driver turning past the EPS limit can't drag the command over it.
+    max_angle = np.interp(CS.out.vEgoRaw, self.CCP.STEER_ANGLE_MAX_BP, self.CCP.STEER_ANGLE_MAX_V)
+    desired_angle = float(np.clip(desired_angle, -max_angle, max_angle))
 
     # First REQ=1 repeats the angle of the prior REQ=0 frame.
     first_req = lat_send and not self.lat_send_last

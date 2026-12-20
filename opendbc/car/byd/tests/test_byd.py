@@ -641,6 +641,42 @@ class TestBydSteerCap(unittest.TestCase):
     self.assertTrue(np.all(steps <= CCP_INSTANCE.ANGLE_LIMITS.MAX_ANGLE_RATE + 1e-6))
 
 
+class TestBydEpsAngleLimit(unittest.TestCase):
+  def _hold(self, wheel, v_ego, n=2 * 200):
+    ctrl = _ctrl()
+    _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 10), v_ego=v_ego)
+    frames, _ = _steer_frames(ctrl, n, angle=wheel, desired=wheel, v_ego=v_ego)
+    return [f["STEER_ANGLE"] for f in frames if f["STEER_REQ"]]
+
+  def test_slow_big_request_stays_under_table(self):
+    limit = np.interp(20 / 3.6, CCP_INSTANCE.STEER_ANGLE_MAX_BP, CCP_INSTANCE.STEER_ANGLE_MAX_V)
+    angles = self._hold(300.0, 20 / 3.6)
+    self.assertLessEqual(max(angles), limit + 0.05)
+    self.assertAlmostEqual(angles[-1], limit, delta=0.1)
+    self.assertLess(max(np.abs(np.diff(angles))), CCP_INSTANCE.ANGLE_LIMITS.MAX_ANGLE_RATE + 0.05)
+
+  def test_standstill_and_right_turns_are_clipped(self):
+    self.assertAlmostEqual(min(self._hold(-400.0, 0.0)), -CCP_INSTANCE.STEER_ANGLE_MAX_V[0], delta=0.1)
+
+  def test_fast_normal_angle_is_untouched(self):
+    self.assertAlmostEqual(self._hold(30.0, 60 / 3.6)[-1], 30.0, delta=0.05)
+
+  def test_table_stays_under_safety_max(self):
+    self.assertLess(max(CCP_INSTANCE.STEER_ANGLE_MAX_V), SAFETY_PLATFORM_PARAMS["BYD_ATTO_3"].steer_angle_max)
+    self.assertTrue(np.all(np.diff(CCP_INSTANCE.STEER_ANGLE_MAX_V) < 0))
+
+  def test_speed_rise_past_table_keeps_rate_limit(self):
+    # Wheel held at 300 while speed climbs past 25 kph: the table drops under the command, the step must stay rate-limited.
+    ctrl = _ctrl()
+    _steer_frames(ctrl, 2 * (CCP_INSTANCE.STEER_WARM_UP_FRAMES + 10), v_ego=0.0)
+    angles = []
+    for v_kph in np.linspace(0., 30., 30):
+      frames, _ = _steer_frames(ctrl, 2 * 6, angle=300.0, desired=300.0, v_ego=v_kph / 3.6)
+      angles += [f["STEER_ANGLE"] for f in frames if f["STEER_REQ"]]
+    self.assertLess(max(np.abs(np.diff(angles))), CCP_INSTANCE.ANGLE_LIMITS.MAX_ANGLE_RATE + 0.05)
+    self.assertLessEqual(angles[-1], CCP_INSTANCE.STEER_ANGLE_MAX_V[-1] + 0.05)
+
+
 class TestBydCruiseGate(unittest.TestCase):
   def test_acc_without_lks_latch_does_not_enable(self):
     self.assertFalse(cruise_enabled(acc_state=3, lks_enabled=False))
