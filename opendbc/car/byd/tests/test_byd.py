@@ -1864,5 +1864,45 @@ class TestBydRadarChecksum(unittest.TestCase):
       self.assertEqual(vl["TRACK_ID"], 0.0)
 
 
+class TestBydRadarEgoSpeed(unittest.TestCase):
+  def _points(self, wheel_kph, v_lead):
+    from opendbc.car.byd.radar_interface import RadarInterface
+    ri = RadarInterface(CarInterface.get_non_essential_params(CAR.BYD_ATTO_3), structs.CarParamsSP())
+    pt, radar = CANPacker(DBC[CAR.BYD_ATTO_3][Bus.pt]), CANPacker(DBC[CAR.BYD_ATTO_3][Bus.radar])
+    track = {"TRACK_ID": 7, "LONG_DIST": 33.6, "LAT_DIST": 0.5, "CONFIDENCE": 0.9, "VLEAD": v_lead}
+    msgs = [pt.make_can_msg("WHEELSPEED_CLEAN", 0, {"WHEELSPEED_CLEAN": wheel_kph}),
+            self._radar_msg(radar, "RADAR_TRACK_00", track)]
+    msgs += [self._radar_msg(radar, f"RADAR_TRACK_{i:02d}", {"TRACK_ID": 255}) for i in range(1, 10)]
+    return ri.update([(0, msgs)]).points
+
+  @staticmethod
+  def _radar_msg(packer, name, values):
+    # the packer only fills the first of the two checksums
+    addr, dat, bus = packer.make_can_msg(name, 1, values)
+    buf = bytearray(dat)
+    buf[32] = bydcan.byd_radar_checksum(addr, SimpleNamespace(start_bit=256), buf)
+    return addr, bytes(buf), bus
+
+  def test_vrel_uses_corrected_wheel_speed(self):
+    from opendbc.car.byd.radar_interface import WHEEL_SPEED_FACTOR
+    # dash 103.4 km/h is a real 100 km/h: a lead at a real 100 km/h must not look like it is closing
+    pts = self._points(100 / WHEEL_SPEED_FACTOR, 100 / 3.6)
+    self.assertEqual(len(pts), 1)
+    self.assertAlmostEqual(pts[0].vRel, 0.0, delta=0.05)
+    self.assertAlmostEqual(pts[0].dRel, 30.0, delta=0.01)
+    self.assertAlmostEqual(pts[0].yRel, 0.5, delta=0.01)
+    self.assertEqual(pts[0].trackId, 7)
+
+  def test_real_closing_speed_is_kept(self):
+    from opendbc.car.byd.radar_interface import WHEEL_SPEED_FACTOR
+    pts = self._points(100 / WHEEL_SPEED_FACTOR, 80 / 3.6)
+    self.assertAlmostEqual(pts[0].vRel, -20 / 3.6, delta=0.05)
+
+  def test_factor_is_between_gps_and_no_correction(self):
+    from opendbc.car.byd.radar_interface import WHEEL_SPEED_FACTOR
+    self.assertGreater(WHEEL_SPEED_FACTOR, 0.96)
+    self.assertLess(WHEEL_SPEED_FACTOR, 0.975)
+
+
 if __name__ == "__main__":
   unittest.main()

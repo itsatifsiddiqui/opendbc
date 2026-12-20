@@ -17,6 +17,9 @@ CUTIN_MAX_LONG_M = 20.0
 CUTIN_MAX_LAT_M = 3.5
 CUTIN_MIN_CYCLES = 2
 CUTIN_MIN_VLEAD_MS = 1.0
+# The wheel speed reads 3.4 % above GPS, while the radar gives real lead speeds (50 drives).
+# Without this every lead looks like it closes at 3.3 % of our speed.
+WHEEL_SPEED_FACTOR = 0.967
 
 
 class RadarInterface(RadarInterfaceBase):
@@ -38,7 +41,7 @@ class RadarInterface(RadarInterfaceBase):
 
     self.cp_ego.update(can_strings)
     if self.cp_ego.can_valid:
-      self.v_ego = float(self.cp_ego.vl["WHEELSPEED_CLEAN"]["WHEELSPEED_CLEAN"]) * CV.KPH_TO_MS
+      self.v_ego = float(self.cp_ego.vl["WHEELSPEED_CLEAN"]["WHEELSPEED_CLEAN"]) * CV.KPH_TO_MS * WHEEL_SPEED_FACTOR
 
     self.updated_messages.update(self.rcp.update(can_strings))
     self.frame += 1
