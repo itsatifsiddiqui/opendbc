@@ -338,6 +338,9 @@ class CarController(CarControllerBase):
         self.gas_resume_wait = False
         return
       step = self.CCP.GAS_RESUME_STEP_HARD if target <= self.CCP.GAS_RESUME_HARD else self.CCP.GAS_RESUME_STEP
+      # Honda brake limiter: braking comes back slowly, less braking is applied at once.
+      if target >= self.accel:
+        step = abs(target - self.accel)
       gap = target - self.accel
       if abs(gap) <= step:
         self.accel = target
@@ -370,7 +373,7 @@ class CarController(CarControllerBase):
       can_sends.append(bydcan.create_acc_cmd(self.packer, self.accel, CC.longActive, self.standstill_hold,
                                              self.standstill_resume, cntr,
                                              gas_override=self.gas_override and not CC.longActive))
-    acc_state = 0 if CS.camera_acc_state == 0 else (5 if CC.enabled and CS.out.gasPressed and not CC.longActive else
+    acc_state = 0 if CS.camera_acc_state == 0 else (5 if CC.cruiseControl.override else
                                                    (3 if CC.longActive else 2))
     # vCruise is 255 until first engage; do not paint that.
     set_kph = hud_control.setSpeed * CV.MS_TO_KPH
@@ -390,7 +393,9 @@ class CarController(CarControllerBase):
 
     # 0x32E is 50 Hz.
     if self.CP.openpilotLongitudinalControl:
-      override = CC.enabled and (not CC.longActive) and CS.out.gasPressed and CS.camera_acc_state != 0
+      # Use controlsd's override flag like Hyundai: carState sees the pedal up 1-2 cycles before
+      # longActive is back, and that gap sent an ACC-off frame and skipped the resume ramp.
+      override = CC.cruiseControl.override and CS.camera_acc_state != 0
       if not CC.enabled or CS.out.stockAeb or (not CC.longActive and not override):
         self.gas_override = False
         self.gas_resume_wait = False
