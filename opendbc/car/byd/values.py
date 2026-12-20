@@ -50,6 +50,10 @@ class CarControllerParams:
     self.LOW_SPEED_RATE_V = [2., 2., 3., 5.]          # deg/20ms frame
     self.LOW_SPEED_TAU_BP = [0., 2.78, 5.56, 8.33]    # 0, 10, 20, 30 kph
     self.LOW_SPEED_TAU_V = [0.3, 0.3, 0.15, 0.]       # s
+    # EPS refuses a bigger angle (TORQUE_TEMP_FAILED=1) and drops out 0.5 s later, about 346 - 7.4 deg per km/h.
+    # Kept 10 deg under the lowest refused angle, like StarPilot Rivian EPAS_FW_MAX_ANGLE.
+    self.STEER_ANGLE_MAX_BP = [0., 3.33, 6.94]       # m/s, 0, 12 and 25 kph
+    self.STEER_ANGLE_MAX_V = [325., 260., 140.]       # deg, 260 at 12 kph is an owner road test
 
     self.STEER_NOT_ACCEPTED_FRAMES = 10      # 200 ms of 50 Hz STEER_REQ
     self.EPB_DEBOUNCE_FRAMES = 8             # ~70 ms at 120 Hz
