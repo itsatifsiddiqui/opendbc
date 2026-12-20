@@ -40,7 +40,7 @@ class CarControllerParams:
   GAS_RESUME_STEP_HARD = 0.10
 
   # Column torque; EPS DRIVER_EPS_TORQUE is attenuated ~12x and unusable for override
-  STEER_DRIVER_OVERRIDE = 22          # Nm soft override
+  STEER_DRIVER_OVERRIDE = 12          # Nm soft override
   STEER_DRIVER_DISENGAGE = 100        # Nm hard disengage
   STEER_DRIVER_DISENGAGE_FRAMES = 5   # 100 ms, mirrored in byd.h
   WHEELSPEED_TO_KPH = 0.072           # 0.02 m/s/LSB, mirrored in byd.h
@@ -56,6 +56,17 @@ class CarControllerParams:
 
     self.STEER_WARM_UP_FRAMES = 2            # 50 Hz; REQ=0 before first REQ=1
     self.STEER_YIELD_HOLD_SLOTS = 25         # 50 Hz, 0.5 s after driver torque
+    self.STEER_YIELD_ANGLE = 180             # deg, REQ cut on a press only above this, EPS faults over 200 deg with REQ on
+    self.STEER_YIELD_SPEED = 5.56            # m/s, and only below 20 kph
+
+    self.STEER_CAP_MAX = 299                 # ANGLE_RATE_LIMIT, stock engaged value
+    self.STEER_CAP_PRESSED = 20              # ~13 Nm of motor, so a hand wins
+    self.STEER_CAP_STEP_UP = 5               # per 50 Hz slot, 20 -> 299 in 1.1 s
+    self.STEER_CAP_RELEASE_BP = [2., 11.]    # 7, 40 kph
+    self.STEER_CAP_RELEASE_V = [3.6, 6.]     # Nm, hand under this ends the hold
+    self.ANGLE_ERROR_BP = [5.56, 8.33, 11.11, 13.89, 16.67, 19.44, 22.22]  # 20-80 kph
+    self.ANGLE_ERROR_V = [12., 10., 8., 6., 5., 3., 3.]                    # deg from the wheel while soft
+    self.STEER_RESUME_RAMP = 100.            # deg/s^2, angle rate room growth after a hold
 
     self.STOCK_AEB_ACCEL = -1.5              # m/s^2
     self.STANDSTILL_RESUME_CLEAR_SPEED = 2.0 # m/s; stock clears RESUME here
