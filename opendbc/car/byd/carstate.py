@@ -215,7 +215,7 @@ class CarState(CarStateBase):
 
     self.lkas_hud = copy.copy(cp_cam.vl["LKAS_HUD_ADAS"])
 
-    ret_sp = structs.CarStateSP()
+    ret_sp = structs.CarStateSP(cameraUnavailable=acc_state == 1)
     return ret, ret_sp
 
   def update_button_enable(self, buttonEvents: list[structs.CarState.ButtonEvent]):
